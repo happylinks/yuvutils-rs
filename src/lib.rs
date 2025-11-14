@@ -222,8 +222,10 @@ pub use rgba_to_nv::rgba_to_yuv_nv61;
 
 pub use yuv_to_rgba::yuv420_to_bgr;
 pub use yuv_to_rgba::yuv420_to_bgra;
+pub use yuv_to_rgba::yuv420_to_bgra_with_dimensions;
 pub use yuv_to_rgba::yuv420_to_rgb;
 pub use yuv_to_rgba::yuv420_to_rgba;
+pub use yuv_to_rgba::yuv420_to_rgba_with_dimensions;
 pub use yuv_to_rgba::yuv422_to_bgr;
 pub use yuv_to_rgba::yuv422_to_bgra;
 pub use yuv_to_rgba::yuv422_to_rgb;

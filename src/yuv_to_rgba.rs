@@ -370,10 +370,16 @@ macro_rules! impl_row_420_inversion_handler {
 
 impl_row_420_inversion_handler!(RowHandler420);
 
-fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32>(
+fn yuv_to_rgbx_impl_with_dimensions<
+    const DESTINATION_CHANNELS: u8,
+    const SAMPLING: u8,
+    const PRECISION: i32,
+>(
     image: &YuvPlanarImage<u8>,
     rgba: &mut [u8],
     rgba_stride: u32,
+    output_width: u32,
+    output_height: u32,
     range: YuvRange,
     matrix: YuvStandardMatrix,
     row_handler: impl WideRowInversionHandler<u8, i32> + Send + Sync,
@@ -383,7 +389,14 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
     let dst_chans: YuvSourceChannels = DESTINATION_CHANNELS.into();
     let channels = dst_chans.get_channels_count();
 
-    check_rgba_destination(rgba, rgba_stride, image.width, image.height, channels)?;
+    // Validate output dimensions don't exceed input dimensions
+    if output_width > image.width || output_height > image.height {
+        return Err(YuvError::ImageDimensionsNotMatch);
+    }
+
+    // Validate RGBA destination using output dimensions
+    check_rgba_destination(rgba, rgba_stride, output_width, output_height, channels)?;
+    // Validate source YUV planes using input dimensions
     image.check_constraints(chroma_subsampling)?;
 
     let chroma_range = get_yuv_range(8, range);
@@ -410,13 +423,13 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                     u_plane,
                     v_plane,
                     rgba,
-                    image.width,
+                    output_width,
                     chroma_range,
                     &inverse_transform,
                 )
                 .cx;
 
-            if cx != image.width as usize {
+            if cx != output_width as usize {
                 for (((rgba, y_src), &u_src), &v_src) in rgba
                     .chunks_exact_mut(channels * 2)
                     .zip(y_plane.chunks_exact(2))
@@ -461,7 +474,7 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                     }
                 }
 
-                if image.width & 1 != 0 {
+                if output_width & 1 != 0 {
                     let y_value0 = (*y_plane.last().unwrap() as i32 - bias_y) * y_coef;
                     let cb_value = *u_plane.last().unwrap() as i32 - bias_uv;
                     let cr_value = *v_plane.last().unwrap() as i32 - bias_uv;
@@ -497,13 +510,13 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 v_plane,
                 rgba0,
                 rgba1,
-                image.width,
+                output_width,
                 chroma_range,
                 &inverse_transform,
             )
             .cx;
 
-        if cx != image.width as usize {
+        if cx != output_width as usize {
             for (((((rgba0, rgba1), y_src0), y_src1), &u_src), &v_src) in rgba0
                 .chunks_exact_mut(channels * 2)
                 .zip(rgba1.chunks_exact_mut(channels * 2))
@@ -578,7 +591,7 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 }
             }
 
-            if image.width & 1 != 0 {
+            if output_width & 1 != 0 {
                 let y_value0 = (*y_plane0.last().unwrap() as i32 - bias_y) * y_coef;
                 let y_value1 = (*y_plane1.last().unwrap() as i32 - bias_y) * y_coef;
                 let cb_value = *u_plane.last().unwrap() as i32 - bias_uv;
@@ -623,7 +636,8 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .par_chunks_exact_mut(rgba_stride as usize)
                 .zip(image.y_plane.par_chunks_exact(image.y_stride as usize))
                 .zip(image.u_plane.par_chunks_exact(image.u_stride as usize))
-                .zip(image.v_plane.par_chunks_exact(image.v_stride as usize));
+                .zip(image.v_plane.par_chunks_exact(image.v_stride as usize))
+                .take(output_height as usize);
         }
         #[cfg(not(feature = "rayon"))]
         {
@@ -631,25 +645,26 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .chunks_exact_mut(rgba_stride as usize)
                 .zip(image.y_plane.chunks_exact(image.y_stride as usize))
                 .zip(image.u_plane.chunks_exact(image.u_stride as usize))
-                .zip(image.v_plane.chunks_exact(image.v_stride as usize));
+                .zip(image.v_plane.chunks_exact(image.v_stride as usize))
+                .take(output_height as usize);
         }
         iter.for_each(|(((rgba, y_plane), u_plane), v_plane)| {
-            let y_plane = &y_plane[..image.width as usize];
-            let u_plane = &u_plane[..image.width as usize];
-            let v_plane = &v_plane[..image.width as usize];
+            let y_plane = &y_plane[..output_width as usize];
+            let u_plane = &u_plane[..output_width as usize];
+            let v_plane = &v_plane[..output_width as usize];
             let cx = row_handler
                 .handle_row(
                     y_plane,
                     u_plane,
                     v_plane,
                     rgba,
-                    image.width,
+                    output_width,
                     chroma_range,
                     &inverse_transform,
                 )
                 .cx;
 
-            if cx != image.width as usize {
+            if cx != output_width as usize {
                 for (((rgba, &y_src), &u_src), &v_src) in rgba
                     .chunks_exact_mut(channels)
                     .zip(y_plane.iter())
@@ -684,7 +699,8 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .par_chunks_exact_mut(rgba_stride as usize)
                 .zip(image.y_plane.par_chunks_exact(image.y_stride as usize))
                 .zip(image.u_plane.par_chunks_exact(image.u_stride as usize))
-                .zip(image.v_plane.par_chunks_exact(image.v_stride as usize));
+                .zip(image.v_plane.par_chunks_exact(image.v_stride as usize))
+                .take(output_height as usize);
         }
         #[cfg(not(feature = "rayon"))]
         {
@@ -692,14 +708,15 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .chunks_exact_mut(rgba_stride as usize)
                 .zip(image.y_plane.chunks_exact(image.y_stride as usize))
                 .zip(image.u_plane.chunks_exact(image.u_stride as usize))
-                .zip(image.v_plane.chunks_exact(image.v_stride as usize));
+                .zip(image.v_plane.chunks_exact(image.v_stride as usize))
+                .take(output_height as usize);
         }
         iter.for_each(|(((rgba, y_plane), u_plane), v_plane)| {
             process_halved_chroma_row(
-                &y_plane[0..image.width as usize],
-                &u_plane[0..(image.width as usize).div_ceil(2)],
-                &v_plane[0..(image.width as usize).div_ceil(2)],
-                &mut rgba[0..image.width as usize * channels],
+                &y_plane[0..output_width as usize],
+                &u_plane[0..(output_width as usize).div_ceil(2)],
+                &v_plane[0..(output_width as usize).div_ceil(2)],
+                &mut rgba[0..output_width as usize * channels],
             );
         });
     } else if chroma_subsampling == YuvChromaSubsampling::Yuv420 {
@@ -710,7 +727,8 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .par_chunks_exact_mut(rgba_stride as usize * 2)
                 .zip(image.y_plane.par_chunks_exact(image.y_stride as usize * 2))
                 .zip(image.u_plane.par_chunks_exact(image.u_stride as usize))
-                .zip(image.v_plane.par_chunks_exact(image.v_stride as usize));
+                .zip(image.v_plane.par_chunks_exact(image.v_stride as usize))
+                .take((output_height as usize).div_ceil(2));
         }
         #[cfg(not(feature = "rayon"))]
         {
@@ -718,22 +736,23 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .chunks_exact_mut(rgba_stride as usize * 2)
                 .zip(image.y_plane.chunks_exact(image.y_stride as usize * 2))
                 .zip(image.u_plane.chunks_exact(image.u_stride as usize))
-                .zip(image.v_plane.chunks_exact(image.v_stride as usize));
+                .zip(image.v_plane.chunks_exact(image.v_stride as usize))
+                .take((output_height as usize).div_ceil(2));
         }
         iter.for_each(|(((rgba, y_plane), u_plane), v_plane)| {
             let (rgba0, rgba1) = rgba.split_at_mut(rgba_stride as usize);
             let (y_plane0, y_plane1) = y_plane.split_at(image.y_stride as usize);
             process_doubled_chroma_row(
-                &y_plane0[0..image.width as usize],
-                &y_plane1[0..image.width as usize],
-                &u_plane[0..(image.width as usize).div_ceil(2)],
-                &v_plane[0..(image.width as usize).div_ceil(2)],
-                &mut rgba0[0..image.width as usize * channels],
-                &mut rgba1[0..image.width as usize * channels],
+                &y_plane0[0..output_width as usize],
+                &y_plane1[0..output_width as usize],
+                &u_plane[0..(output_width as usize).div_ceil(2)],
+                &v_plane[0..(output_width as usize).div_ceil(2)],
+                &mut rgba0[0..output_width as usize * channels],
+                &mut rgba1[0..output_width as usize * channels],
             );
         });
 
-        if image.height & 1 != 0 {
+        if output_height & 1 != 0 {
             let rgba = rgba.chunks_exact_mut(rgba_stride as usize).last().unwrap();
             let u_plane = image
                 .u_plane
@@ -751,10 +770,10 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
                 .last()
                 .unwrap();
             process_halved_chroma_row(
-                &y_plane[0..image.width as usize],
-                &u_plane[0..(image.width as usize).div_ceil(2)],
-                &v_plane[0..(image.width as usize).div_ceil(2)],
-                &mut rgba[0..image.width as usize * channels],
+                &y_plane[0..output_width as usize],
+                &u_plane[0..(output_width as usize).div_ceil(2)],
+                &v_plane[0..(output_width as usize).div_ceil(2)],
+                &mut rgba[0..output_width as usize * channels],
             );
         }
     } else {
@@ -762,6 +781,28 @@ fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PR
     }
 
     Ok(())
+}
+
+fn yuv_to_rgbx_impl<const DESTINATION_CHANNELS: u8, const SAMPLING: u8, const PRECISION: i32>(
+    image: &YuvPlanarImage<u8>,
+    rgba: &mut [u8],
+    rgba_stride: u32,
+    range: YuvRange,
+    matrix: YuvStandardMatrix,
+    row_handler: impl WideRowInversionHandler<u8, i32> + Send + Sync,
+    row_handler420: impl WideRow420InversionHandler<u8, i32> + Send + Sync,
+) -> Result<(), YuvError> {
+    yuv_to_rgbx_impl_with_dimensions::<DESTINATION_CHANNELS, SAMPLING, PRECISION>(
+        image,
+        rgba,
+        rgba_stride,
+        image.width,
+        image.height,
+        range,
+        matrix,
+        row_handler,
+        row_handler420,
+    )
 }
 
 fn yuv_to_rgbx<const DESTINATION_CHANNELS: u8, const SAMPLING: u8>(
@@ -915,6 +956,126 @@ pub fn yuv420_to_bgra(
         bgra_stride,
         range,
         matrix,
+    )
+}
+
+/// Convert YUV 420 planar format to RGBA format with explicit output dimensions.
+///
+/// This function is useful when the input YUV frame has padding (e.g., H.264 macroblock alignment)
+/// and you want to convert only the visible area to RGB. The source YUV planes can have larger
+/// coded dimensions, but only `output_width` × `output_height` pixels will be converted.
+///
+/// # Arguments
+///
+/// * `planar_image` - Source planar image (may contain padding in coded dimensions).
+/// * `rgba` - A mutable slice to store the converted RGBA data.
+/// * `rgba_stride` - Elements per RGBA row.
+/// * `output_width` - Width of the output RGBA image (must be <= planar_image.width).
+/// * `output_height` - Height of the output RGBA image (must be <= planar_image.height).
+/// * `range` - The YUV range (limited or full).
+/// * `matrix` - The YUV standard matrix (BT.601 or BT.709 or BT.2020 or other).
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - `output_width` > `planar_image.width` or `output_height` > `planar_image.height`
+/// - The RGBA buffer is too small for the output dimensions
+/// - The YUV planes don't meet size requirements for the coded dimensions
+///
+/// # Example
+///
+/// ```rust,ignore
+/// // Input: 3344×2160 coded dimensions (with H.264 padding)
+/// // Output: 3340×2160 visible dimensions
+/// let planar_image = YuvPlanarImage {
+///     y_plane: &y_data,
+///     y_stride: 3392,  // Coded stride
+///     width: 3344,     // Coded width
+///     height: 2160,
+///     // ... u_plane, v_plane
+/// };
+///
+/// yuv420_to_rgba_with_dimensions(
+///     &planar_image,
+///     rgb_data,
+///     13360,       // Stride for 3340 width
+///     3340,        // Output width (visible)
+///     2160,        // Output height
+///     range,
+///     matrix,
+/// )?;
+/// ```
+pub fn yuv420_to_rgba_with_dimensions(
+    planar_image: &YuvPlanarImage<u8>,
+    rgba: &mut [u8],
+    rgba_stride: u32,
+    output_width: u32,
+    output_height: u32,
+    range: YuvRange,
+    matrix: YuvStandardMatrix,
+) -> Result<(), YuvError> {
+    yuv_to_rgbx_impl_with_dimensions::<
+        { YuvSourceChannels::Rgba as u8 },
+        { YuvChromaSubsampling::Yuv420 as u8 },
+        13,
+    >(
+        planar_image,
+        rgba,
+        rgba_stride,
+        output_width,
+        output_height,
+        range,
+        matrix,
+        RowHandler::<{ YuvSourceChannels::Rgba as u8 }, { YuvChromaSubsampling::Yuv420 as u8 }, 13>::default(),
+        RowHandler420::<{ YuvSourceChannels::Rgba as u8 }, { YuvChromaSubsampling::Yuv420 as u8 }, 13>::default(),
+    )
+}
+
+/// Convert YUV 420 planar format to BGRA format with explicit output dimensions.
+///
+/// This function is useful when the input YUV frame has padding (e.g., H.264 macroblock alignment)
+/// and you want to convert only the visible area to RGB. The source YUV planes can have larger
+/// coded dimensions, but only `output_width` × `output_height` pixels will be converted.
+///
+/// # Arguments
+///
+/// * `planar_image` - Source planar image (may contain padding in coded dimensions).
+/// * `bgra` - A mutable slice to store the converted BGRA data.
+/// * `bgra_stride` - Elements per BGRA row.
+/// * `output_width` - Width of the output BGRA image (must be <= planar_image.width).
+/// * `output_height` - Height of the output BGRA image (must be <= planar_image.height).
+/// * `range` - The YUV range (limited or full).
+/// * `matrix` - The YUV standard matrix (BT.601 or BT.709 or BT.2020 or other).
+///
+/// # Errors
+///
+/// Returns an error if:
+/// - `output_width` > `planar_image.width` or `output_height` > `planar_image.height`
+/// - The BGRA buffer is too small for the output dimensions
+/// - The YUV planes don't meet size requirements for the coded dimensions
+pub fn yuv420_to_bgra_with_dimensions(
+    planar_image: &YuvPlanarImage<u8>,
+    bgra: &mut [u8],
+    bgra_stride: u32,
+    output_width: u32,
+    output_height: u32,
+    range: YuvRange,
+    matrix: YuvStandardMatrix,
+) -> Result<(), YuvError> {
+    yuv_to_rgbx_impl_with_dimensions::<
+        { YuvSourceChannels::Bgra as u8 },
+        { YuvChromaSubsampling::Yuv420 as u8 },
+        13,
+    >(
+        planar_image,
+        bgra,
+        bgra_stride,
+        output_width,
+        output_height,
+        range,
+        matrix,
+        RowHandler::<{ YuvSourceChannels::Bgra as u8 }, { YuvChromaSubsampling::Yuv420 as u8 }, 13>::default(),
+        RowHandler420::<{ YuvSourceChannels::Bgra as u8 }, { YuvChromaSubsampling::Yuv420 as u8 }, 13>::default(),
     )
 }
 
